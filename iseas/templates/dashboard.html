@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>Admin Dashboard</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="10">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-primary: #09090b;
+            --bg-secondary: #18181b;
+            --bg-card: #1f1f23;
+            --bg-hover: #27272a;
+            --bg-elevated: #2a2a2e;
+            --border-subtle: rgba(255, 255, 255, 0.08);
+            --border-hover: rgba(255, 255, 255, 0.15);
+            --text-primary: #fafafa;
+            --text-secondary: #a1a1aa;
+            --text-muted: #71717a;
+            --accent-primary: #3b82f6;
+            --accent-primary-hover: #2563eb;
+            --accent-success: #22c55e;
+            --accent-success-hover: #16a34a;
+            --accent-danger: #ef4444;
+            --accent-warning: #eab308;
+            --accent-purple: #a855f7;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            min-height: 100vh;
+            padding: 2rem;
+            line-height: 1.5;
+        }
+
+        /* Icons */
+        .icon {
+            width: 20px;
+            height: 20px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+        }
+
+        .icon-sm {
+            width: 16px;
+            height: 16px;
+        }
+
+        .icon-lg {
+            width: 24px;
+            height: 24px;
+        }
+
+        /* Header */
+        .dashboard-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 1.5rem;
+            margin-bottom: 2rem;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+        }
+
+        .brand-icon {
+            width: 44px;
+            height: 44px;
+            background: linear-gradient(135deg, var(--accent-primary), var(--accent-purple));
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+        }
+
+        .brand-text h1 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin: 0;
+            letter-spacing: -0.025em;
+        }
+
+        .brand-text small {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+        }
+
+        .header-actions {
+            display: flex;
+            gap: 0.75rem;
+        }
+
+        /* Buttons */
+        .btn-modern {
+            padding: 0.625rem 1.25rem;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            font-weight: 500;
+            border: none;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .btn-primary-modern {
+            background: var(--accent-primary);
+            color: white;
+        }
+
+        .btn-primary-modern:hover {
+            background: var(--accent-primary-hover);
+            color: white;
+        }
+
+        .btn-ghost {
+            background: transparent;
+            color: var(--text-secondary);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .btn-ghost:hover {
+            background: var(--bg-hover);
+            color: var(--text-primary);
+            border-color: var(--border-hover);
+        }
+
+        .btn-success-modern {
+            background: var(--accent-success);
+            color: white;
+            padding: 0.875rem 2rem;
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+
+        .btn-success-modern:hover {
+            background: var(--accent-success-hover);
+            color: white;
+        }
+
+        /* Main Card */
+        .main-card {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 2.5rem;
+        }
+
+        .card-header-modern {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem 1.5rem;
+            background: var(--bg-card);
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .card-title {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            font-size: 0.95rem;
+            font-weight: 600;
+            margin: 0;
+        }
+
+        .card-title-icon {
+            width: 32px;
+            height: 32px;
+            background: rgba(234, 179, 8, 0.12);
+            color: var(--accent-warning);
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .card-badge {
+            padding: 0.375rem 0.75rem;
+            background: rgba(234, 179, 8, 0.1);
+            color: var(--accent-warning);
+            border-radius: 6px;
+            font-size: 0.75rem;
+            font-weight: 500;
+        }
+
+        .card-body-modern {
+            padding: 1.5rem;
+        }
+
+        /* PPE Grid */
+        .ppe-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 1rem;
+        }
+
+        @media (max-width: 992px) {
+            .ppe-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        @media (max-width: 576px) {
+            .ppe-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .ppe-category-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: 10px;
+            padding: 1.25rem;
+            transition: border-color 0.15s ease;
+        }
+
+        .ppe-category-card:hover {
+            border-color: var(--border-hover);
+        }
+
+        .ppe-category-header {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            margin-bottom: 1rem;
+            padding-bottom: 0.75rem;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .category-icon {
+            width: 28px;
+            height: 28px;
+            background: var(--bg-elevated);
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-secondary);
+        }
+
+        .category-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+
+        /* Custom Checkboxes */
+        .ppe-item {
+            display: flex;
+            align-items: center;
+            padding: 0.5rem 0.625rem;
+            margin-bottom: 0.25rem;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.1s ease;
+        }
+
+        .ppe-item:hover {
+            background: var(--bg-hover);
+        }
+
+        .ppe-item:last-child {
+            margin-bottom: 0;
+        }
+
+        .custom-checkbox {
+            position: relative;
+            width: 18px;
+            height: 18px;
+            margin-right: 0.75rem;
+            flex-shrink: 0;
+        }
+
+        .custom-checkbox input {
+            position: absolute;
+            opacity: 0;
+            cursor: pointer;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        .checkbox-visual {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 18px;
+            height: 18px;
+            background: var(--bg-primary);
+            border: 2px solid var(--text-muted);
+            border-radius: 4px;
+            transition: all 0.15s ease;
+        }
+
+        .custom-checkbox input:checked~.checkbox-visual {
+            background: var(--accent-success);
+            border-color: var(--accent-success);
+        }
+
+        .checkbox-visual::after {
+            content: '';
+            position: absolute;
+            display: none;
+            left: 5px;
+            top: 2px;
+            width: 5px;
+            height: 9px;
+            border: solid white;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+        }
+
+        .custom-checkbox input:checked~.checkbox-visual::after {
+            display: block;
+        }
+
+        .custom-checkbox input:focus~.checkbox-visual {
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+        }
+
+        .ppe-label {
+            font-size: 0.875rem;
+            color: var(--text-primary);
+            flex: 1;
+        }
+
+        .ppe-id {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            background: var(--bg-primary);
+            padding: 0.125rem 0.4rem;
+            border-radius: 4px;
+            font-weight: 500;
+            font-family: 'SF Mono', Monaco, monospace;
+        }
+
+        /* Submit Section */
+        .submit-section {
+            margin-top: 1.5rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid var(--border-subtle);
+        }
+
+        /* Logs Section */
+        .section-header {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            margin-bottom: 1rem;
+        }
+
+        .section-title {
+            font-size: 1rem;
+            font-weight: 600;
+            margin: 0;
+        }
+
+        .live-indicator {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.75rem;
+            color: var(--accent-success);
+        }
+
+        .live-dot {
+            width: 6px;
+            height: 6px;
+            background: var(--accent-success);
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.4;
+            }
+        }
+
+        /* Table */
+        .logs-card {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .table-modern {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 0;
+        }
+
+        .table-modern thead {
+            background: var(--bg-card);
+        }
+
+        .table-modern th {
+            padding: 0.875rem 1.25rem;
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            text-align: left;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .table-modern td {
+            padding: 0.875rem 1.25rem;
+            font-size: 0.875rem;
+            border-bottom: 1px solid var(--border-subtle);
+            transition: background 0.1s ease;
+        }
+
+        .table-modern tbody tr:hover td {
+            background: var(--bg-hover);
+        }
+
+        .table-modern tbody tr:last-child td {
+            border-bottom: none;
+        }
+
+        .timestamp {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            font-family: 'SF Mono', Monaco, monospace;
+        }
+
+        .name-cell {
+            font-weight: 500;
+        }
+
+        .status-badge {
+            padding: 0.3rem 0.65rem;
+            border-radius: 4px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        .status-granted {
+            background: rgba(34, 197, 94, 0.12);
+            color: var(--accent-success);
+        }
+
+        .status-denied {
+            background: rgba(239, 68, 68, 0.12);
+            color: var(--accent-danger);
+        }
+
+        .details-cell {
+            color: var(--text-secondary);
+            font-size: 0.8rem;
+        }
+
+        /* Empty State */
+        .empty-state {
+            text-align: center;
+            padding: 3rem 2rem;
+            color: var(--text-muted);
+        }
+
+        .empty-icon {
+            width: 48px;
+            height: 48px;
+            margin: 0 auto 1rem;
+            color: var(--text-muted);
+            opacity: 0.5;
+        }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            body {
+                padding: 1rem;
+            }
+
+            .dashboard-header {
+                flex-direction: column;
+                gap: 1rem;
+                align-items: flex-start;
+            }
+
+            .header-actions {
+                width: 100%;
+            }
+
+            .header-actions .btn-modern {
+                flex: 1;
+                justify-content: center;
+            }
+
+            .table-modern th:nth-child(4),
+            .table-modern td:nth-child(4) {
+                display: none;
+            }
+        }
+
+        /* Focus visible */
+        :focus-visible {
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 2px;
+        }
+
+        /* Selection animation */
+        .ppe-item.selecting {
+            animation: select-flash 0.2s ease;
+        }
+
+        @keyframes select-flash {
+            50% {
+                background: rgba(34, 197, 94, 0.12);
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container-fluid" style="max-width: 1400px; margin: 0 auto;">
+        <!-- Header -->
+        <header class="dashboard-header">
+            <div class="brand">
+                <div class="brand-icon">
+                    <svg class="icon-lg" viewBox="0 0 24 24">
+                        <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+                        <path d="M2 17l10 5 10-5"/>
+                        <path d="M2 12l10 5 10-5"/>
+                    </svg>
+                </div>
+                <div class="brand-text">
+                    <h1>Site Control Center</h1>
+                    <small>Manage Access Rules & View Logs</small>
+                </div>
+            </div>
+            <div class="header-actions">
+                <a href="/faces" class="btn-modern btn-primary-modern">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                        <circle cx="12" cy="7" r="4"/>
+                    </svg>
+                    Manage Faces
+                </a>
+                <a href="/logout" class="btn-modern btn-ghost">Logout</a>
+            </div>
+        </header>
+
+        <!-- PPE Rules Card -->
+        <div class="main-card">
+            <div class="card-header-modern">
+                <h2 class="card-title">
+                    <span class="card-title-icon">
+                        <svg class="icon icon-sm" viewBox="0 0 24 24">
+                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                        </svg>
+                    </span>
+                    Mandatory Safety Gear Rules
+                </h2>
+                <span class="card-badge">Select items required for entry</span>
+            </div>
+            <div class="card-body-modern">
+                <form action="/update_ppe" method="POST">
+                    <div class="ppe-grid">
+                        <!-- Head & Face Protection -->
+                        <div class="ppe-category-card">
+                            <div class="ppe-category-header">
+                                <span class="category-icon">
+                                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                        <path d="M12 2a10 10 0 0 1 10 10c0 5.52-4.48 10-10 10S2 17.52 2 12 6.48 2 12 2z"/>
+                                        <path d="M12 6v2"/>
+                                        <path d="M12 16v2"/>
+                                    </svg>
+                                </span>
+                                <span class="category-label">Head & Face Protection</span>
+                            </div>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="10" id="c10" {% if 10 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Helmet</span>
+                                <span class="ppe-id">10</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="12" id="c12" {% if 12 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Head</span>
+                                <span class="ppe-id">12</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="4" id="c4" {% if 4 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Face Guard</span>
+                                <span class="ppe-id">4</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="5" id="c5" {% if 5 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Face Mask</span>
+                                <span class="ppe-id">5</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="3" id="c3" {% if 3 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Face</span>
+                                <span class="ppe-id">3</span>
+                            </label>
+                        </div>
+
+                        <!-- Body & Clothing -->
+                        <div class="ppe-category-card">
+                            <div class="ppe-category-header">
+                                <span class="category-icon">
+                                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                                        <circle cx="12" cy="7" r="4"/>
+                                    </svg>
+                                </span>
+                                <span class="category-label">Body & Clothing</span>
+                            </div>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="16" id="c16" {% if 16 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Safety Vest</span>
+                                <span class="ppe-id">16</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="15" id="c15" {% if 15 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Safety Suit</span>
+                                <span class="ppe-id">15</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="13" id="c13" {% if 13 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Medical Suit</span>
+                                <span class="ppe-id">13</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="0" id="c0" {% if 0 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Person Detection</span>
+                                <span class="ppe-id">0</span>
+                            </label>
+                        </div>
+
+                        <!-- Hands & Feet -->
+                        <div class="ppe-category-card">
+                            <div class="ppe-category-header">
+                                <span class="category-icon">
+                                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                        <path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0"/>
+                                        <path d="M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2"/>
+                                        <path d="M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8"/>
+                                        <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>
+                                    </svg>
+                                </span>
+                                <span class="category-label">Hands & Feet</span>
+                            </div>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="9" id="c9" {% if 9 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Gloves</span>
+                                <span class="ppe-id">9</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="11" id="c11" {% if 11 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Hands</span>
+                                <span class="ppe-id">11</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="14" id="c14" {% if 14 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Shoes</span>
+                                <span class="ppe-id">14</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="6" id="c6" {% if 6 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Foot</span>
+                                <span class="ppe-id">6</span>
+                            </label>
+                        </div>
+
+                        <!-- Accessories & Tools -->
+                        <div class="ppe-category-card">
+                            <div class="ppe-category-header">
+                                <span class="category-icon">
+                                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                        <circle cx="12" cy="12" r="3"/>
+                                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                                    </svg>
+                                </span>
+                                <span class="category-label">Accessories & Tools</span>
+                            </div>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="8" id="c8" {% if 8 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Glasses</span>
+                                <span class="ppe-id">8</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="2" id="c2" {% if 2 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Ear Muffs</span>
+                                <span class="ppe-id">2</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="1" id="c1" {% if 1 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Ear</span>
+                                <span class="ppe-id">1</span>
+                            </label>
+                            <label class="ppe-item">
+                                <div class="custom-checkbox">
+                                    <input type="checkbox" name="ppe_ids" value="7" id="c7" {% if 7 in current_ppe %}checked{% endif %}>
+                                    <span class="checkbox-visual"></span>
+                                </div>
+                                <span class="ppe-label">Tool</span>
+                                <span class="ppe-id">7</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="submit-section">
+                        <button type="submit" class="btn-modern btn-success-modern" style="width: 100%;">
+                            Update Entry Rules
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Access Logs Section -->
+        <div class="section-header">
+            <h3 class="section-title">Live Access Logs</h3>
+            <div class="live-indicator">
+                <span class="live-dot"></span>
+                <span>Auto-refresh</span>
+            </div>
+        </div>
+
+        <div class="logs-card">
+            <table class="table-modern">
+                <thead>
+                    <tr>
+                        <th style="width: 18%;">Timestamp</th>
+                        <th style="width: 22%;">Name</th>
+                        <th style="width: 12%;">Status</th>
+                        <th>Details</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for log in logs %}
+                    <tr>
+                        <td class="timestamp">{{ log.timestamp }}</td>
+                        <td class="name-cell">{{ log.name if log.name else '—' }}</td>
+                        <td>
+                            {% if log.status == 'GRANTED' %}
+                            <span class="status-badge status-granted">Granted</span>
+                            {% else %}
+                            <span class="status-badge status-denied">Denied</span>
+                            {% endif %}
+                        </td>
+                        <td class="details-cell">{{ log.details }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="4">
+                            <div class="empty-state">
+                                <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
+                                    <rect x="9" y="3" width="6" height="4" rx="1"/>
+                                    <path d="M9 14l2 2 4-4"/>
+                                </svg>
+                                <p>No access logs yet</p>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        // Add subtle selection animation on checkbox toggle
+        document.querySelectorAll('.ppe-item').forEach(item => {
+            item.addEventListener('click', function () {
+                this.classList.add('selecting');
+                setTimeout(() => this.classList.remove('selecting'), 200);
+            });
+        });
+    </script>
+</body>
+
+</html>
