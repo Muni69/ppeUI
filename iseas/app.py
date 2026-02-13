@@ -23,9 +23,14 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 # --- CONFIGURATION ---
-SERVER_URL = "http://127.0.0.1:5000"
+SERVER_URL = "http://127.0.0.w1:5000"
 PPE_MODEL_PATH = 'best_.pt'
 CONFIDENCE = 0.5
+
+# ESP32 CONFIGURATION
+ESP32_IP = "10.83.183.90"  # Change this to your ESP32's IP address
+ESP32_PORT = 80
+ESP32_URL = f"http://{ESP32_IP}:{ESP32_PORT}/gate"
 
 # TIMING CONSTANTS
 GRANT_DISPLAY_DURATION_SEC = 4
@@ -227,6 +232,9 @@ class SmartGateClient(ctk.CTk):
 
         # Audio state (prevent repeated sounds)
         self._last_audio_state: str = ""
+
+        # ESP32 state
+        self._esp32_signal_sent: bool = False
 
         self._build_ui()
         self._initialize_resources()
@@ -465,6 +473,28 @@ class SmartGateClient(ctk.CTk):
             self.worker_name_label.configure(text="Verifying...", text_color=COLORS["accent_purple"])
         else:
             self.worker_name_label.configure(text="Waiting...", text_color=COLORS["text_muted"])
+
+    def _send_esp32_signal(self) -> None:
+        """Send '1' to ESP32 over WiFi to open the gate."""
+        if self._esp32_signal_sent:
+            return
+        self._esp32_signal_sent = True
+
+        def _send():
+            try:
+                response = requests.post(ESP32_URL, data="1", timeout=3)
+                if response.ok:
+                    logger.info(f"ESP32 gate signal sent successfully to {ESP32_IP}")
+                else:
+                    logger.warning(f"ESP32 responded with status {response.status_code}")
+            except requests.ConnectionError:
+                logger.warning(f"Cannot reach ESP32 at {ESP32_IP} - check WiFi connection")
+            except requests.Timeout:
+                logger.warning(f"ESP32 at {ESP32_IP} timed out")
+            except Exception as e:
+                logger.warning(f"ESP32 signal failed: {e}")
+
+        threading.Thread(target=_send, daemon=True).start()
 
     def _adjust_brightness(self, frame: np.ndarray) -> None:
         """Analyze frame brightness and adjust camera exposure if needed."""
@@ -808,6 +838,7 @@ class SmartGateClient(ctk.CTk):
                     self.gate_state = "GRANTED"
                     self.state_timer = time.time()
                     self._play_audio_for_state("granted")
+                    self._send_esp32_signal()
 
             # ==========================================
             # STATE: ACCESS GRANTED (Timer)
@@ -821,6 +852,7 @@ class SmartGateClient(ctk.CTk):
                     self.active_worker = None
                     self.last_results = []
                     self._last_audio_state = ""
+                    self._esp32_signal_sent = False
 
         # --- DRAWING ---
         for cls, (x1, y1, x2, y2) in self.last_results:
