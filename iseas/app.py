@@ -7,12 +7,16 @@ import requests
 import threading
 import logging
 import winsound
+import struct
+import io
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 from datetime import datetime
 import time
 from typing import Optional, List, Tuple, Set
 from scipy.spatial import distance as dist
+import torch
 
 # --- LOGGING SETUP ---
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -26,7 +30,7 @@ CONFIDENCE = 0.5
 # TIMING CONSTANTS
 GRANT_DISPLAY_DURATION_SEC = 4
 UNKNOWN_FACE_TIMEOUT_SEC = 3
-LIVENESS_TIMEOUT_SEC = 5
+LIVENESS_TIMEOUT_SEC = 8
 SPOOF_DISPLAY_SEC = 3
 FACE_SYNC_INTERVAL_MS = 60000
 RULES_SYNC_INTERVAL_MS = 2000
@@ -34,10 +38,11 @@ API_TIMEOUT_SECONDS = 5
 UPDATE_LOOP_DELAY_MS = 10
 
 # LIVENESS DETECTION SETTINGS
-EYE_AR_THRESH = 0.21  # Eye aspect ratio threshold for blink (lower = more sensitive)
-EYE_AR_CONSEC_FRAMES = 1  # Consecutive frames for blink detection (reduced for reliability)
+EYE_AR_THRESH = 0.25  # Eye aspect ratio threshold for blink (higher = easier to trigger)
+EYE_AR_CONSEC_FRAMES = 1  # Consecutive frames for blink detection
 REQUIRED_BLINKS = 1  # Number of blinks required for liveness
 LIVENESS_RESOLUTION = (640, 480)  # Higher resolution for liveness detection
+EAR_DROP_RATIO = 0.70  # If EAR drops to 70% of running average, count as blink
 MOTION_THRESHOLD = 15  # Pixel difference threshold for motion detection
 MOTION_AREA_THRESHOLD = 500  # Minimum contour area for motion
 
@@ -58,6 +63,10 @@ AUDIO_DURATION_MS = 150
 PROCESS_EVERY_N_FRAMES = 3
 AI_RESOLUTION = (320, 240)
 MAX_WORKERS = 2
+
+# CUDA / DEVICE DETECTION
+DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+logger.info(f"Using device: {DEVICE}" + (f" ({torch.cuda.get_device_name(0)})" if DEVICE == 'cuda' else ""))
 
 PPE_NAMES = {
     0: "Person", 1: "Ear", 2: "Ear-muffs", 3: "Face",
@@ -102,14 +111,40 @@ def eye_aspect_ratio(eye: np.ndarray) -> float:
         return 0.3  # Return neutral value on error
 
 
+def _generate_tone_wav(frequency: int, duration_ms: int, volume: float = 0.5) -> bytes:
+    """Generate a WAV tone in memory that plays through the default audio device."""
+    sample_rate = 44100
+    n_samples = int(sample_rate * duration_ms / 1000)
+    t = np.linspace(0, duration_ms / 1000, n_samples, endpoint=False)
+    # Generate sine wave with fade in/out to avoid clicks
+    wave_data = np.sin(2 * np.pi * frequency * t)
+    fade_len = min(int(sample_rate * 0.01), n_samples // 4)  # 10ms fade
+    if fade_len > 0:
+        fade_in = np.linspace(0, 1, fade_len)
+        fade_out = np.linspace(1, 0, fade_len)
+        wave_data[:fade_len] *= fade_in
+        wave_data[-fade_len:] *= fade_out
+    # Convert to 16-bit PCM
+    audio_data = (wave_data * volume * 32767).astype(np.int16)
+    # Write WAV to memory buffer
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(audio_data.tobytes())
+    return buf.getvalue()
+
+
 def play_sound_async(frequency: int, duration: int = AUDIO_DURATION_MS) -> None:
-    """Play a sound asynchronously."""
+    """Play a tone asynchronously through the default audio device."""
     if not AUDIO_ENABLED:
         return
 
     def _play():
         try:
-            winsound.Beep(frequency, duration)
+            wav_data = _generate_tone_wav(frequency, duration)
+            winsound.PlaySound(wav_data, winsound.SND_MEMORY)
         except Exception as e:
             logger.warning(f"Audio playback failed: {e}")
 
@@ -124,7 +159,8 @@ def play_granted_sound() -> None:
     def _play():
         try:
             for freq in FREQ_GRANTED:
-                winsound.Beep(freq, 100)
+                wav_data = _generate_tone_wav(freq, 100, volume=0.4)
+                winsound.PlaySound(wav_data, winsound.SND_MEMORY)
         except Exception as e:
             logger.warning(f"Audio playback failed: {e}")
 
@@ -217,8 +253,9 @@ class SmartGateClient(ctk.CTk):
         def load_model() -> None:
             try:
                 self.model = YOLO(PPE_MODEL_PATH)
+                self.model.to(DEVICE)
                 self.model_loading = False
-                logger.info("YOLO model loaded successfully")
+                logger.info(f"YOLO model loaded successfully on {DEVICE}")
             except Exception as e:
                 logger.error(f"Failed to load YOLO model: {e}")
                 self.model_loading = False
@@ -460,7 +497,7 @@ class SmartGateClient(ctk.CTk):
             logger.warning(f"Failed to adjust exposure: {e}")
 
     def _detect_blink(self, rgb_frame: np.ndarray, face_landmarks: List) -> bool:
-        """Detect if a blink occurred using eye aspect ratio with adaptive threshold."""
+        """Detect if a blink occurred using EAR with adaptive threshold + delta detection."""
         if not face_landmarks:
             return False
 
@@ -476,26 +513,38 @@ class SmartGateClient(ctk.CTk):
             right_ear = eye_aspect_ratio(right_eye)
             ear = (left_ear + right_ear) / 2.0
 
-            # Calibrate baseline EAR from first few samples
-            if len(self.ear_samples) < 10:
+            # Calibrate baseline EAR from first few samples (reduced to 5 for speed)
+            if len(self.ear_samples) < 5:
                 self.ear_samples.append(ear)
-                if len(self.ear_samples) == 10:
+                if len(self.ear_samples) == 5:
                     self.baseline_ear = np.mean(self.ear_samples)
                     logger.info(f"EAR baseline calibrated: {self.baseline_ear:.3f}")
                 return False
 
-            # Use adaptive threshold based on baseline
-            adaptive_thresh = self.baseline_ear * 0.75  # 25% drop from baseline = blink
-            threshold = min(adaptive_thresh, EYE_AR_THRESH)
+            # Keep a running average of recent open-eye EAR values
+            self.ear_samples.append(ear)
+            if len(self.ear_samples) > 30:
+                self.ear_samples = self.ear_samples[-30:]
+            running_avg = np.mean(self.ear_samples[-15:])  # recent average
 
-            # Check for blink with adaptive threshold
-            if ear < threshold:
+            # Method 1: Adaptive absolute threshold
+            adaptive_thresh = self.baseline_ear * 0.80  # 20% drop from baseline = blink
+            threshold = max(adaptive_thresh, EYE_AR_THRESH)  # Use the MORE generous threshold
+
+            # Method 2: Delta-based detection (catches fast blinks)
+            ear_drop = ear < (running_avg * EAR_DROP_RATIO)  # 30% drop from running avg
+
+            # Check for blink with either method
+            if ear < threshold or ear_drop:
                 self.blink_counter += 1
-                logger.debug(f"EAR below threshold: {ear:.3f} < {threshold:.3f}")
+                if ear_drop:
+                    logger.debug(f"EAR delta drop: {ear:.3f} vs avg {running_avg:.3f}")
+                else:
+                    logger.debug(f"EAR below threshold: {ear:.3f} < {threshold:.3f}")
             else:
                 if self.blink_counter >= EYE_AR_CONSEC_FRAMES:
                     self.blink_total += 1
-                    logger.info(f"Blink detected! EAR: {ear:.3f}, Total: {self.blink_total}")
+                    logger.info(f"Blink detected! EAR: {ear:.3f}, threshold: {threshold:.3f}, Total: {self.blink_total}")
                     play_sound_async(FREQ_BLINK_PROMPT, 50)  # Confirmation beep
                 self.blink_counter = 0
 
@@ -607,15 +656,61 @@ class SmartGateClient(ctk.CTk):
         # Auto-brightness adjustment
         self._adjust_brightness(frame)
 
-        # Only run AI periodically
-        if self.frame_count % PROCESS_EVERY_N_FRAMES == 0:
-            small_frame = cv2.resize(frame, AI_RESOLUTION)
-            scale_x = frame.shape[1] / AI_RESOLUTION[0]
-            scale_y = frame.shape[0] / AI_RESOLUTION[1]
-            rgb = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+        # Prepare frame for AI processing
+        small_frame = cv2.resize(frame, AI_RESOLUTION)
+        scale_x = frame.shape[1] / AI_RESOLUTION[0]
+        scale_y = frame.shape[0] / AI_RESOLUTION[1]
+        rgb = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
+
+        # Run non-liveness AI states only periodically for performance
+        run_ai_this_frame = (self.frame_count % PROCESS_EVERY_N_FRAMES == 0)
+
+        # ==========================================
+        # STATE: LIVENESS CHECK (Blink Detection)
+        # Runs on EVERY frame to avoid missing blinks
+        # ==========================================
+        if self.gate_state == "LIVENESS_CHECK":
+            remaining = LIVENESS_TIMEOUT_SEC - (time.time() - self.state_timer)
+            self._set_status("liveness", f"PLEASE BLINK ({remaining:.0f}s)", self.active_worker)
+            self.liveness_status_label.configure(
+                text=f"Blinks: {self.blink_total}/{REQUIRED_BLINKS}",
+                text_color=COLORS["accent_purple"]
+            )
+
+            # Use higher resolution for reliable landmark detection
+            liveness_frame = cv2.resize(frame, LIVENESS_RESOLUTION)
+            liveness_rgb = cv2.cvtColor(liveness_frame, cv2.COLOR_BGR2RGB)
+            liveness_scale_x = frame.shape[1] / LIVENESS_RESOLUTION[0]
+            liveness_scale_y = frame.shape[0] / LIVENESS_RESOLUTION[1]
+
+            # Get face landmarks for blink detection at higher resolution
+            locs = face_recognition.face_locations(liveness_rgb, model='hog')
+            if locs:
+                landmarks = face_recognition.face_landmarks(liveness_rgb, locs)
+
+                # Update face location for drawing (scale from liveness resolution)
+                self.last_face_locs = [(int(t * liveness_scale_y), int(r * liveness_scale_x),
+                                        int(b * liveness_scale_y), int(l * liveness_scale_x))
+                                       for (t, r, b, l) in locs]
+
+                # Check for blink using high-res landmarks
+                if self._detect_blink(liveness_rgb, landmarks):
+                    # Liveness verified!
+                    self.gate_state = "PPE_CHECK"
+                    self.liveness_status_label.configure(text="Verified ✓", text_color=COLORS["accent_green"])
+                    self.last_face_locs = []
+
+            # Timeout - spoof detected
+            if time.time() - self.state_timer > LIVENESS_TIMEOUT_SEC:
+                self.gate_state = "SPOOF_DETECTED"
+                self.state_timer = time.time()
+                self._play_audio_for_state("spoof")
+
+        # All other states run periodically for performance
+        elif run_ai_this_frame:
 
             # ==========================================
-            # STATE 1: IDLE / SCANNING FACE
+            # STATE: IDLE / SCANNING FACE
             # ==========================================
             if self.gate_state == "IDLE":
                 self._set_status("scanning", "PLEASE SCAN FACE")
@@ -651,40 +746,7 @@ class SmartGateClient(ctk.CTk):
                         self._play_audio_for_state("unknown")
 
             # ==========================================
-            # STATE 2: LIVENESS CHECK (Blink Detection)
-            # ==========================================
-            elif self.gate_state == "LIVENESS_CHECK":
-                remaining = LIVENESS_TIMEOUT_SEC - (time.time() - self.state_timer)
-                self._set_status("liveness", f"PLEASE BLINK ({remaining:.0f}s)", self.active_worker)
-                self.liveness_status_label.configure(
-                    text=f"Blinks: {self.blink_total}/{REQUIRED_BLINKS}",
-                    text_color=COLORS["accent_purple"]
-                )
-
-                # Get face landmarks for blink detection
-                locs = face_recognition.face_locations(rgb)
-                if locs:
-                    landmarks = face_recognition.face_landmarks(rgb, locs)
-
-                    # Update face location for drawing
-                    self.last_face_locs = [(int(t * scale_y), int(r * scale_x), int(b * scale_y), int(l * scale_x))
-                                           for (t, r, b, l) in locs]
-
-                    # Check for blink
-                    if self._detect_blink(rgb, landmarks):
-                        # Liveness verified!
-                        self.gate_state = "PPE_CHECK"
-                        self.liveness_status_label.configure(text="Verified ✓", text_color=COLORS["accent_green"])
-                        self.last_face_locs = []
-
-                # Timeout - spoof detected
-                if time.time() - self.state_timer > LIVENESS_TIMEOUT_SEC:
-                    self.gate_state = "SPOOF_DETECTED"
-                    self.state_timer = time.time()
-                    self._play_audio_for_state("spoof")
-
-            # ==========================================
-            # STATE 3: SPOOF DETECTED
+            # STATE: SPOOF DETECTED
             # ==========================================
             elif self.gate_state == "SPOOF_DETECTED":
                 self._set_status("spoof", "LIVENESS CHECK FAILED")
@@ -699,7 +761,7 @@ class SmartGateClient(ctk.CTk):
                     self._reset_liveness_state()
 
             # ==========================================
-            # STATE 4: UNKNOWN FACE DETECTED
+            # STATE: UNKNOWN FACE DETECTED
             # ==========================================
             elif self.gate_state == "UNKNOWN_FACE":
                 self._set_status("unknown", "FACE NOT RECOGNIZED")
@@ -715,7 +777,7 @@ class SmartGateClient(ctk.CTk):
                     self.last_face_locs = []
 
             # ==========================================
-            # STATE 5: CHECKING PPE (Worker Verified)
+            # STATE: CHECKING PPE (Worker Verified)
             # ==========================================
             elif self.gate_state == "PPE_CHECK":
                 if self.model is None:
@@ -723,7 +785,7 @@ class SmartGateClient(ctk.CTk):
                     self.after(UPDATE_LOOP_DELAY_MS, self.update_loop)
                     return
 
-                results = self.model(small_frame, stream=True, verbose=False)
+                results = self.model(small_frame, stream=True, verbose=False, device=DEVICE)
                 current_detected: Set[int] = set()
                 self.last_results = []
 
@@ -748,7 +810,7 @@ class SmartGateClient(ctk.CTk):
                     self._play_audio_for_state("granted")
 
             # ==========================================
-            # STATE 6: ACCESS GRANTED (Timer)
+            # STATE: ACCESS GRANTED (Timer)
             # ==========================================
             elif self.gate_state == "GRANTED":
                 self._set_status("granted", "ACCESS GRANTED", self.active_worker)
@@ -776,10 +838,9 @@ class SmartGateClient(ctk.CTk):
                 cv2.rectangle(frame, (l, t), (r, b), (139, 92, 246), 2)  # Purple for liveness
                 cv2.putText(frame, "BLINK NOW", (l, t - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (139, 92, 246), 2)
 
-        # Display Image
+        # Display Image (fixed size to prevent auto-resizing)
         img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        video_width, video_height = self._get_debounced_video_size()
-        ctk_img = ctk.CTkImage(img, size=(video_width, video_height))
+        ctk_img = ctk.CTkImage(img, size=(640, 480))
         self.video_frame.configure(image=ctk_img, text="")
         self.video_frame.image = ctk_img
 
