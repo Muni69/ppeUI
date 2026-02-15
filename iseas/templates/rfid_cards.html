@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>Manage RFID Cards</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-primary: #09090b;
+            --bg-secondary: #18181b;
+            --bg-card: #1f1f23;
+            --bg-hover: #27272a;
+            --bg-elevated: #2a2a2e;
+            --border-subtle: rgba(255, 255, 255, 0.08);
+            --border-hover: rgba(255, 255, 255, 0.15);
+            --text-primary: #fafafa;
+            --text-secondary: #a1a1aa;
+            --text-muted: #71717a;
+            --accent-primary: #3b82f6;
+            --accent-primary-hover: #2563eb;
+            --accent-success: #22c55e;
+            --accent-success-hover: #16a34a;
+            --accent-danger: #ef4444;
+            --accent-danger-hover: #dc2626;
+            --accent-purple: #a855f7;
+            --accent-orange: #f59e0b;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            min-height: 100vh;
+            padding: 2rem;
+            line-height: 1.5;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        /* ===== ANIMATIONS ===== */
+        @keyframes fadeInUp {
+            from {
+                opacity: 0;
+                transform: translateY(16px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+            }
+
+            to {
+                opacity: 1;
+            }
+        }
+
+        @keyframes pulse-scan {
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.6;
+            }
+        }
+
+        @keyframes pulse-ring {
+            0% {
+                box-shadow: 0 0 0 0 rgba(168, 85, 247, 0.4);
+            }
+
+            70% {
+                box-shadow: 0 0 0 8px rgba(168, 85, 247, 0);
+            }
+
+            100% {
+                box-shadow: 0 0 0 0 rgba(168, 85, 247, 0);
+            }
+        }
+
+        @keyframes slideDown {
+            from {
+                opacity: 0;
+                transform: translateY(-8px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .animate-in {
+            animation: fadeInUp 0.4s ease-out both;
+        }
+
+        .stagger-1 {
+            animation-delay: 0.05s;
+        }
+
+        .stagger-2 {
+            animation-delay: 0.1s;
+        }
+
+        .stagger-3 {
+            animation-delay: 0.15s;
+        }
+
+        .stagger-4 {
+            animation-delay: 0.2s;
+        }
+
+        /* Icons */
+        .icon {
+            width: 20px;
+            height: 20px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+        }
+
+        .icon-sm {
+            width: 16px;
+            height: 16px;
+        }
+
+        .icon-lg {
+            width: 24px;
+            height: 24px;
+        }
+
+        /* ===== BACK BUTTON ===== */
+        .back-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            color: var(--text-secondary);
+            text-decoration: none;
+            font-size: 0.875rem;
+            font-weight: 500;
+            padding: 0.5rem 0.875rem;
+            border-radius: 6px;
+            transition: all 0.2s ease;
+            margin-bottom: 2rem;
+        }
+
+        .back-link:hover {
+            color: var(--text-primary);
+            background: var(--bg-hover);
+        }
+
+        .back-link svg {
+            transition: transform 0.2s ease;
+        }
+
+        .back-link:hover svg {
+            transform: translateX(-3px);
+        }
+
+        /* ===== PAGE HEADER ===== */
+        .page-header {
+            margin-bottom: 2rem;
+            animation: fadeIn 0.3s ease-out;
+        }
+
+        .page-title {
+            font-size: 1.5rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            margin-bottom: 0.375rem;
+        }
+
+        .page-subtitle {
+            color: var(--text-muted);
+            font-size: 0.9rem;
+        }
+
+        /* ===== ALERTS ===== */
+        .alert {
+            padding: 0.875rem 1.25rem;
+            border-radius: 8px;
+            font-size: 0.875rem;
+            font-weight: 500;
+            margin-bottom: 1.5rem;
+            display: flex;
+            align-items: center;
+            gap: 0.625rem;
+            animation: slideDown 0.3s ease-out;
+        }
+
+        .alert-error {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid rgba(239, 68, 68, 0.2);
+            color: var(--accent-danger);
+        }
+
+        .alert-success {
+            background: rgba(34, 197, 94, 0.1);
+            border: 1px solid rgba(34, 197, 94, 0.2);
+            color: var(--accent-success);
+        }
+
+        /* ===== MAIN CARD ===== */
+        .main-card {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 2.5rem;
+            transition: border-color 0.2s ease;
+        }
+
+        .main-card:hover {
+            border-color: var(--border-hover);
+        }
+
+        .card-header {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 1rem 1.5rem;
+            background: var(--bg-card);
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .card-header-icon {
+            width: 36px;
+            height: 36px;
+            background: linear-gradient(135deg, var(--accent-orange), var(--accent-purple));
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            transition: transform 0.2s ease;
+        }
+
+        .card-header:hover .card-header-icon {
+            transform: scale(1.1);
+        }
+
+        .card-header-text {
+            font-size: 0.95rem;
+            font-weight: 600;
+        }
+
+        .card-body {
+            padding: 1.5rem;
+        }
+
+        /* ===== FORM STYLES ===== */
+        .register-form {
+            display: grid;
+            grid-template-columns: 1fr 1fr auto;
+            gap: 1rem;
+            align-items: end;
+        }
+
+        @media (max-width: 768px) {
+            .register-form {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .form-label {
+            font-size: 0.75rem;
+            font-weight: 500;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .form-input,
+        .form-select {
+            padding: 0.75rem 1rem;
+            background: var(--bg-primary);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            color: var(--text-primary);
+            font-size: 0.9rem;
+            font-family: inherit;
+            transition: all 0.2s ease;
+        }
+
+        .form-input:focus,
+        .form-select:focus {
+            outline: none;
+            border-color: var(--accent-primary);
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+        }
+
+        .form-input::placeholder {
+            color: var(--text-muted);
+        }
+
+        .form-select option {
+            background: var(--bg-card);
+            color: var(--text-primary);
+        }
+
+        .uid-input-group {
+            display: flex;
+            gap: 0.5rem;
+        }
+
+        .uid-input-group .form-input {
+            flex: 1;
+        }
+
+        /* ===== SCAN BUTTON ===== */
+        .btn-scan {
+            padding: 0.75rem 1rem;
+            background: var(--accent-purple);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.375rem;
+        }
+
+        .btn-scan:hover {
+            background: #7c3aed;
+            box-shadow: 0 4px 12px rgba(168, 85, 247, 0.25);
+        }
+
+        .btn-scan:active {
+            transform: scale(0.97);
+        }
+
+        .btn-scan.scanning {
+            animation: pulse-scan 1s infinite, pulse-ring 1.5s infinite;
+        }
+
+        /* ===== SUBMIT BUTTON ===== */
+        .btn-submit {
+            padding: 0.75rem 1.5rem;
+            background: var(--accent-success);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .btn-submit:hover {
+            background: var(--accent-success-hover);
+            box-shadow: 0 4px 12px rgba(34, 197, 94, 0.25);
+        }
+
+        .btn-submit:active {
+            transform: scale(0.97);
+        }
+
+        /* ===== TABLE ===== */
+        .section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 1.25rem;
+        }
+
+        .section-title {
+            font-size: 1rem;
+            font-weight: 600;
+        }
+
+        .card-count {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            background: var(--bg-card);
+            padding: 0.3rem 0.65rem;
+            border-radius: 4px;
+        }
+
+        .table-card {
+            background: var(--bg-secondary);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            overflow: hidden;
+            transition: border-color 0.2s ease;
+        }
+
+        .table-card:hover {
+            border-color: var(--border-hover);
+        }
+
+        .table-modern {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .table-modern thead {
+            background: var(--bg-card);
+        }
+
+        .table-modern th {
+            padding: 0.875rem 1.25rem;
+            font-size: 0.7rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            text-align: left;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .table-modern td {
+            padding: 0.875rem 1.25rem;
+            font-size: 0.875rem;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .table-modern tbody tr {
+            transition: background 0.15s ease;
+        }
+
+        .table-modern tbody tr:hover td {
+            background: var(--bg-hover);
+        }
+
+        .table-modern tbody tr:last-child td {
+            border-bottom: none;
+        }
+
+        .uid-badge {
+            font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--accent-orange);
+            background: rgba(245, 158, 11, 0.1);
+            padding: 0.25rem 0.6rem;
+            border-radius: 4px;
+            letter-spacing: 0.05em;
+        }
+
+        .worker-name {
+            font-weight: 500;
+        }
+
+        .timestamp {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            font-family: 'SF Mono', Monaco, monospace;
+        }
+
+        .btn-remove {
+            padding: 0.4rem 0.75rem;
+            background: rgba(239, 68, 68, 0.08);
+            color: var(--accent-danger);
+            border: 1px solid rgba(239, 68, 68, 0.15);
+            border-radius: 6px;
+            font-size: 0.75rem;
+            font-weight: 500;
+            font-family: inherit;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.375rem;
+            transition: all 0.2s ease;
+        }
+
+        .btn-remove:hover {
+            background: var(--accent-danger);
+            color: white;
+            border-color: var(--accent-danger);
+            box-shadow: 0 4px 12px rgba(239, 68, 68, 0.2);
+        }
+
+        .btn-remove:active {
+            transform: scale(0.97);
+        }
+
+        /* ===== EMPTY STATE ===== */
+        .empty-state {
+            text-align: center;
+            padding: 3rem 2rem;
+            color: var(--text-muted);
+        }
+
+        .empty-icon {
+            width: 56px;
+            height: 56px;
+            margin: 0 auto 1rem;
+            color: var(--text-muted);
+            opacity: 0.5;
+        }
+
+        .empty-title {
+            font-size: 1rem;
+            font-weight: 600;
+            margin-bottom: 0.375rem;
+        }
+
+        .empty-text {
+            color: var(--text-muted);
+            font-size: 0.875rem;
+        }
+
+        /* ===== ESP CONFIG ===== */
+        .esp-hint {
+            margin-top: 1rem;
+            padding: 0.75rem 1rem;
+            background: rgba(168, 85, 247, 0.08);
+            border: 1px solid rgba(168, 85, 247, 0.15);
+            border-radius: 8px;
+            font-size: 0.8rem;
+            color: var(--accent-purple);
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            line-height: 1.4;
+        }
+
+        .esp-config {
+            margin-top: 0.75rem;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .esp-config .form-input {
+            width: 200px;
+            padding: 0.5rem 0.75rem;
+            font-size: 0.8rem;
+        }
+
+        .esp-config label {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            font-weight: 500;
+        }
+
+        /* Focus visible */
+        :focus-visible {
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 2px;
+        }
+
+        /* ===== RESPONSIVE ===== */
+        @media (max-width: 768px) {
+            body {
+                padding: 1rem;
+            }
+
+            .page-title {
+                font-size: 1.25rem;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <a href="/" class="back-link">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <path d="M19 12H5" />
+                <path d="M12 19l-7-7 7-7" />
+            </svg>
+            Back to Dashboard
+        </a>
+
+        <div class="page-header">
+            <h1 class="page-title">Manage RFID Cards</h1>
+            <p class="page-subtitle">Assign RFID cards to workers as a face verification fallback</p>
+        </div>
+
+        {% if error %}
+        <div class="alert alert-error">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="15" y1="9" x2="9" y2="15" />
+                <line x1="9" y1="9" x2="15" y2="15" />
+            </svg>
+            {{ error }}
+        </div>
+        {% endif %}
+
+        {% if success %}
+        <div class="alert alert-success">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+            {{ success }}
+        </div>
+        {% endif %}
+
+        <!-- Register Card Section -->
+        <div class="main-card animate-in stagger-1">
+            <div class="card-header">
+                <div class="card-header-icon">
+                    <svg class="icon" viewBox="0 0 24 24">
+                        <rect x="2" y="5" width="20" height="14" rx="2" />
+                        <line x1="2" y1="10" x2="22" y2="10" />
+                    </svg>
+                </div>
+                <span class="card-header-text">Register New RFID Card</span>
+            </div>
+            <div class="card-body">
+                <form method="POST" class="register-form" id="rfidForm">
+                    <div class="form-group">
+                        <label class="form-label">Card UID</label>
+                        <div class="uid-input-group">
+                            <input type="text" name="uid" id="uidInput" class="form-input" placeholder="e.g. A1B2C3D4"
+                                required readonly
+                                style="text-transform: uppercase; font-family: 'SF Mono', Monaco, monospace;">
+                            <input type="hidden" name="auth_token" id="authTokenInput">
+                            <button type="button" class="btn-scan" id="scanBtn" onclick="scanFromReader()">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                    <path
+                                        d="M5.5 5.5A2.12 2.12 0 0 0 3 5.5V7a2 2 0 0 1-2-2V3h2a2.12 2.12 0 0 1 2.5 2.5z" />
+                                    <rect x="2" y="5" width="20" height="14" rx="2" />
+                                    <line x1="2" y1="10" x2="22" y2="10" />
+                                </svg>
+                                Scan
+                            </button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Assign to Worker</label>
+                        <select name="user_id" class="form-select" required>
+                            <option value="" disabled selected>Select a worker</option>
+                            {% for user in users %}
+                            <option value="{{ user.id }}">{{ user.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button type="submit" class="btn-submit">
+                        <svg class="icon icon-sm" viewBox="0 0 24 24">
+                            <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                        Assign Card
+                    </button>
+                </form>
+
+                <div class="esp-hint">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="12" y1="16" x2="12" y2="12" />
+                        <line x1="12" y1="8" x2="12.01" y2="8" />
+                    </svg>
+                    Click "Scan" to enroll a card: the ESP32 writes a secret security token to the card and reads its
+                    UID. Make sure the card is held on the reader during the entire scan.
+                </div>
+                <div class="esp-config">
+                    <label>ESP32 IP:</label>
+                    <input type="text" id="espIpInput" class="form-input" value="10.83.183.90"
+                        placeholder="192.168.x.x">
+                </div>
+            </div>
+        </div>
+
+        <!-- Registered Cards Section -->
+        <div class="section-header animate-in stagger-2">
+            <h2 class="section-title">Registered Cards</h2>
+            <span class="card-count">{{ cards|length }} card(s)</span>
+        </div>
+
+        <div class="table-card animate-in stagger-3">
+            {% if cards %}
+            <table class="table-modern">
+                <thead>
+                    <tr>
+                        <th>Card UID</th>
+                        <th>Worker</th>
+                        <th>Registered</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for card in cards %}
+                    <tr>
+                        <td><span class="uid-badge">{{ card.uid }}</span></td>
+                        <td class="worker-name">{{ card.worker_name or 'Unknown' }}</td>
+                        <td class="timestamp">{{ card.added_at or '--' }}</td>
+                        <td>
+                            <a href="/delete_rfid/{{ card.id }}" class="btn-remove"
+                                onclick="return confirm('Remove this card?')">
+                                <svg class="icon icon-sm" viewBox="0 0 24 24">
+                                    <line x1="18" y1="6" x2="6" y2="18" />
+                                    <line x1="6" y1="6" x2="18" y2="18" />
+                                </svg>
+                                Remove
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty-state">
+                <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="5" width="20" height="14" rx="2" />
+                    <line x1="2" y1="10" x2="22" y2="10" />
+                </svg>
+                <h3 class="empty-title">No RFID cards registered</h3>
+                <p class="empty-text">Scan a card using the ESP32 reader and assign it to a worker above</p>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <script>
+        let scanInterval = null;
+
+        function scanFromReader() {
+            const btn = document.getElementById('scanBtn');
+            const uidInput = document.getElementById('uidInput');
+            const tokenInput = document.getElementById('authTokenInput');
+            const espIp = document.getElementById('espIpInput').value.trim();
+
+            if (!espIp) {
+                alert('Please enter the ESP32 IP address');
+                return;
+            }
+
+            // If already scanning, stop
+            if (scanInterval) {
+                clearInterval(scanInterval);
+                scanInterval = null;
+                btn.textContent = 'Scan';
+                btn.classList.remove('scanning');
+                return;
+            }
+
+            btn.innerHTML = '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg> Hold card on reader...';
+            btn.classList.add('scanning');
+
+            let attempts = 0;
+            const maxAttempts = 20; // 10 seconds
+
+            scanInterval = setInterval(() => {
+                attempts++;
+                if (attempts > maxAttempts) {
+                    clearInterval(scanInterval);
+                    scanInterval = null;
+                    btn.innerHTML = '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg> Scan';
+                    btn.classList.remove('scanning');
+                    alert('Scan timed out. Hold the card on the reader and try again.');
+                    return;
+                }
+
+                // Call POST /rfid_enroll on ESP32 to write token + read UID
+                fetch(`http://${espIp}/rfid_enroll`, { method: 'POST' })
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.error) {
+                            // Card not detected yet, keep polling
+                            console.log('Enroll poll:', data.error);
+                            return;
+                        }
+                        if (data.uid && data.uid.length > 0) {
+                            uidInput.value = data.uid;
+                            tokenInput.value = data.token || '';
+                            clearInterval(scanInterval);
+                            scanInterval = null;
+                            btn.innerHTML = '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> Enrolled!';
+                            btn.classList.remove('scanning');
+                            setTimeout(() => {
+                                btn.innerHTML = '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg> Scan';
+                            }, 2000);
+                        }
+                    })
+                    .catch(err => {
+                        console.warn('ESP32 enroll poll error:', err);
+                    });
+            }, 500);
+        }
+
+        // Auto-dismiss alerts after 5 seconds
+        document.querySelectorAll('.alert').forEach(alert => {
+            setTimeout(() => {
+                alert.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
+                alert.style.opacity = '0';
+                alert.style.transform = 'translateY(-8px)';
+                setTimeout(() => alert.remove(), 300);
+            }, 5000);
+        });
+    </script>
+</body>
+
+</html>

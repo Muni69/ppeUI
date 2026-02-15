@@ -7,23 +7,23 @@ import requests
 import threading
 import logging
 import winsound
-import struct
-import io
-import wave
+import tempfile
+import os
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 from datetime import datetime
 import time
-from typing import Optional, List, Tuple, Set
+from typing import Optional, List, Tuple, Set, Dict
 from scipy.spatial import distance as dist
 import torch
+import pyttsx3
 
 # --- LOGGING SETUP ---
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 # --- CONFIGURATION ---
-SERVER_URL = "http://127.0.0.w1:5000"
+SERVER_URL = "http://127.0.0.1:5000"
 PPE_MODEL_PATH = 'best_.pt'
 CONFIDENCE = 0.5
 
@@ -42,6 +42,11 @@ RULES_SYNC_INTERVAL_MS = 2000
 API_TIMEOUT_SECONDS = 5
 UPDATE_LOOP_DELAY_MS = 10
 
+# RFID FALLBACK SETTINGS
+RFID_POLL_INTERVAL_MS = 500  # Poll ESP32 for RFID every 500ms
+RFID_TIMEOUT_SEC = 15  # Seconds to wait for RFID tap
+RFID_CARD_NOT_FOUND_DISPLAY_SEC = 3  # How long to show "card not registered"
+
 # LIVENESS DETECTION SETTINGS
 EYE_AR_THRESH = 0.25  # Eye aspect ratio threshold for blink (higher = easier to trigger)
 EYE_AR_CONSEC_FRAMES = 1  # Consecutive frames for blink detection
@@ -57,21 +62,22 @@ TARGET_BRIGHTNESS_MAX = 170
 BRIGHTNESS_CHECK_INTERVAL = 30  # Check every N frames
 EXPOSURE_STEP = 5
 
-# AUDIO FEEDBACK SETTINGS
+# VOICE FEEDBACK SETTINGS
 AUDIO_ENABLED = True
-FREQ_GRANTED = [800, 1000]  # Ascending pleasant tone
-FREQ_DENIED = 400  # Low warning tone
-FREQ_BLINK_PROMPT = 600  # Short prompt beep
-AUDIO_DURATION_MS = 150
+VOICE_RATE = 175  # Speech speed (words per minute)
+VOICE_VOLUME = 1.0  # Volume (0.0 to 1.0)
 
 # OPTIMIZATION SETTINGS
 PROCESS_EVERY_N_FRAMES = 3
 AI_RESOLUTION = (320, 240)
-MAX_WORKERS = 2
+MAX_WORKERS = 4  # Increased from 2 — handles audio, logs, ESP32, sync
 
 # CUDA / DEVICE DETECTION
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 logger.info(f"Using device: {DEVICE}" + (f" ({torch.cuda.get_device_name(0)})" if DEVICE == 'cuda' else ""))
+
+# FACE MATCH TOLERANCE
+FACE_DISTANCE_TOLERANCE = 0.6
 
 PPE_NAMES = {
     0: "Person", 1: "Ear", 2: "Ear-muffs", 3: "Face",
@@ -97,84 +103,121 @@ COLORS = {
     "accent_purple": "#8b5cf6",
 }
 
+# --- STATUS VISUALS (lookup table instead of if/elif chain) ---
+_STATUS_VISUALS = {
+    "granted":   (COLORS["accent_green"],  "✅", "#0d3320"),
+    "warning":   (COLORS["accent_orange"], "⚠️", "#3b2e0f"),
+    "denied":    (COLORS["accent_red"],    "⛔", "#3b1515"),
+    "unknown":   (COLORS["accent_red"],    "❓", "#3b1520"),
+    "spoof":     (COLORS["accent_red"],    "🚫", "#3b1515"),
+    "rfid":      (COLORS["accent_orange"], "💳", "#3b2e0f"),
+    "rfid_fail": (COLORS["accent_red"],    "💳", "#3b1515"),
+    "liveness":  (COLORS["accent_purple"], "👁️", "#2d1f4a"),
+    "scanning":  (COLORS["text_secondary"], "🔍", COLORS["bg_secondary"]),
+}
+_STATUS_DEFAULT = (COLORS["text_muted"], "⏳", COLORS["bg_secondary"])
+
+_WORKER_LABELS = {
+    "scanning":  ("Scanning...",     COLORS["text_secondary"]),
+    "unknown":   ("Unknown Person",  COLORS["accent_red"]),
+    "spoof":     ("Spoof Detected",  COLORS["accent_red"]),
+    "rfid":      ("Tap Card...",     COLORS["accent_orange"]),
+    "rfid_fail": ("Card Not Found",  COLORS["accent_red"]),
+    "liveness":  ("Verifying...",    COLORS["accent_purple"]),
+}
+_WORKER_DEFAULT = ("Waiting...", COLORS["text_muted"])
+
 
 def eye_aspect_ratio(eye: np.ndarray) -> float:
     """Calculate the eye aspect ratio (EAR) for blink detection."""
     try:
-        # Vertical distances
         A = dist.euclidean(eye[1], eye[5])
         B = dist.euclidean(eye[2], eye[4])
-        # Horizontal distance
         C = dist.euclidean(eye[0], eye[3])
-        # Prevent division by zero
         if C < 1e-6:
             return 0.3
-        # EAR formula
-        ear = (A + B) / (2.0 * C)
-        return ear
+        return (A + B) / (2.0 * C)
     except Exception:
-        return 0.3  # Return neutral value on error
+        return 0.3
 
 
-def _generate_tone_wav(frequency: int, duration_ms: int, volume: float = 0.5) -> bytes:
-    """Generate a WAV tone in memory that plays through the default audio device."""
-    sample_rate = 44100
-    n_samples = int(sample_rate * duration_ms / 1000)
-    t = np.linspace(0, duration_ms / 1000, n_samples, endpoint=False)
-    # Generate sine wave with fade in/out to avoid clicks
-    wave_data = np.sin(2 * np.pi * frequency * t)
-    fade_len = min(int(sample_rate * 0.01), n_samples // 4)  # 10ms fade
-    if fade_len > 0:
-        fade_in = np.linspace(0, 1, fade_len)
-        fade_out = np.linspace(1, 0, fade_len)
-        wave_data[:fade_len] *= fade_in
-        wave_data[-fade_len:] *= fade_out
-    # Convert to 16-bit PCM
-    audio_data = (wave_data * volume * 32767).astype(np.int16)
-    # Write WAV to memory buffer
-    buf = io.BytesIO()
-    with wave.open(buf, 'wb') as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(audio_data.tobytes())
-    return buf.getvalue()
+# --- PRE-GENERATED VOICE COMMAND SYSTEM ---
+# Uses pyttsx3 to generate WAV files at startup for zero-latency playback.
+
+# Voice prompts for each state
+_VOICE_PROMPTS: Dict[str, str] = {
+    "granted":       "Access granted. Welcome.",
+    "denied":        "Access denied.",
+    "liveness":      "Please blink to verify.",
+    "blink_ok":      "Blink detected.",
+    "unknown":       "Face not recognized.",
+    "spoof":         "Liveness check failed.",
+    "rfid":          "Please tap your RFID card.",
+    "rfid_fail":     "Card not registered.",
+    "rfid_cooldown": "Card on cooldown. Please wait.",
+    "rfid_auth_fail": "Card authentication failed. Possible clone detected.",
+    "ppe_missing":   "Please put on required safety equipment.",
+}
+
+_VOICE_WAV_DIR: str = ""
+_VOICE_WAV_PATHS: Dict[str, str] = {}
 
 
-def play_sound_async(frequency: int, duration: int = AUDIO_DURATION_MS) -> None:
-    """Play a tone asynchronously through the default audio device."""
+def _build_voice_cache() -> None:
+    """Pre-generate all voice prompts as WAV files using pyttsx3."""
+    global _VOICE_WAV_DIR
+    _VOICE_WAV_DIR = tempfile.mkdtemp(prefix="smartgate_voice_")
+    logger.info(f"Generating voice prompts in {_VOICE_WAV_DIR}...")
+
+    try:
+        engine = pyttsx3.init()
+        engine.setProperty('rate', VOICE_RATE)
+        engine.setProperty('volume', VOICE_VOLUME)
+
+        # Try to select a clear voice (prefer female/Zira on Windows)
+        voices = engine.getProperty('voices')
+        for voice in voices:
+            if 'zira' in voice.name.lower() or 'female' in voice.name.lower():
+                engine.setProperty('voice', voice.id)
+                logger.info(f"Selected voice: {voice.name}")
+                break
+        else:
+            if voices:
+                engine.setProperty('voice', voices[0].id)
+                logger.info(f"Using default voice: {voices[0].name}")
+
+        for key, text in _VOICE_PROMPTS.items():
+            wav_path = os.path.join(_VOICE_WAV_DIR, f"{key}.wav")
+            engine.save_to_file(text, wav_path)
+            _VOICE_WAV_PATHS[key] = wav_path
+
+        engine.runAndWait()
+        engine.stop()
+        logger.info(f"Pre-generated {len(_VOICE_WAV_PATHS)} voice prompts")
+
+    except Exception as e:
+        logger.error(f"Voice generation failed: {e}. Audio will be disabled.")
+
+
+_build_voice_cache()
+
+
+def play_voice(prompt_key: str) -> None:
+    """Play a pre-generated voice prompt asynchronously."""
     if not AUDIO_ENABLED:
+        return
+    wav_path = _VOICE_WAV_PATHS.get(prompt_key)
+    if not wav_path or not os.path.exists(wav_path):
+        logger.warning(f"Voice prompt not found: {prompt_key}")
         return
 
     def _play():
         try:
-            wav_data = _generate_tone_wav(frequency, duration)
-            winsound.PlaySound(wav_data, winsound.SND_MEMORY)
+            winsound.PlaySound(wav_path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
         except Exception as e:
-            logger.warning(f"Audio playback failed: {e}")
+            logger.warning(f"Voice playback failed for '{prompt_key}': {e}")
 
     threading.Thread(target=_play, daemon=True).start()
-
-
-def play_granted_sound() -> None:
-    """Play ascending tones for access granted."""
-    if not AUDIO_ENABLED:
-        return
-
-    def _play():
-        try:
-            for freq in FREQ_GRANTED:
-                wav_data = _generate_tone_wav(freq, 100, volume=0.4)
-                winsound.PlaySound(wav_data, winsound.SND_MEMORY)
-        except Exception as e:
-            logger.warning(f"Audio playback failed: {e}")
-
-    threading.Thread(target=_play, daemon=True).start()
-
-
-def play_denied_sound() -> None:
-    """Play warning tone for access denied."""
-    play_sound_async(FREQ_DENIED, 300)
 
 
 class SmartGateClient(ctk.CTk):
@@ -190,8 +233,9 @@ class SmartGateClient(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         # --- STATE MACHINE VARIABLES ---
-        # States: IDLE, LIVENESS_CHECK, PPE_CHECK, GRANTED, UNKNOWN_FACE, SPOOF_DETECTED
+        # States: IDLE, LIVENESS_CHECK, PPE_CHECK, GRANTED, UNKNOWN_FACE, SPOOF_DETECTED, RFID_FALLBACK, RFID_NOT_FOUND
         self.gate_state: str = "IDLE"
+        self._prev_gate_state: str = ""  # Track state transitions to avoid redundant UI updates
         self.active_worker: Optional[str] = None
         self.state_timer: float = 0.0
         self.pending_encoding: Optional[np.ndarray] = None
@@ -210,9 +254,9 @@ class SmartGateClient(ctk.CTk):
         self.blink_total: int = 0
         self.ear_below_thresh: bool = False
         self.liveness_prompted: bool = False
-        self.baseline_ear: float = 0.3  # Adaptive EAR baseline
-        self.ear_samples: List[float] = []  # EAR history for calibration
-        self.prev_gray_frame: Optional[np.ndarray] = None  # For motion detection
+        self.baseline_ear: float = 0.3
+        self.ear_samples: List[float] = []
+        self.prev_gray_frame: Optional[np.ndarray] = None
         self.motion_detected: bool = False
 
         # Auto-brightness state
@@ -226,6 +270,9 @@ class SmartGateClient(ctk.CTk):
         self.model_loading: bool = True
         self.server_online: bool = True
 
+        # HTTP session with connection pooling
+        self._http_session: requests.Session = requests.Session()
+
         # UI resize debounce
         self._last_resize_time: float = 0.0
         self._cached_video_size: Tuple[int, int] = (640, 480)
@@ -235,6 +282,10 @@ class SmartGateClient(ctk.CTk):
 
         # ESP32 state
         self._esp32_signal_sent: bool = False
+
+        # RFID fallback state
+        self._rfid_last_poll: float = 0.0
+        self._rfid_polling: bool = False
 
         self._build_ui()
         self._initialize_resources()
@@ -249,7 +300,6 @@ class SmartGateClient(ctk.CTk):
                 self._set_status("denied", "CAMERA NOT AVAILABLE")
                 self.cap = None
             else:
-                # Get initial exposure setting
                 self.current_exposure = self.cap.get(cv2.CAP_PROP_EXPOSURE)
                 logger.info(f"Camera initialized with exposure: {self.current_exposure}")
         except Exception as e:
@@ -271,8 +321,8 @@ class SmartGateClient(ctk.CTk):
 
         self.executor.submit(load_model)
 
-        self.sync_rules()
-        self.sync_faces()
+        # Single sync replaces separate sync_rules + sync_faces
+        self._sync_server()
         self.update_loop()
 
     def _build_ui(self) -> None:
@@ -415,6 +465,8 @@ class SmartGateClient(ctk.CTk):
 
     def _update_server_status(self, online: bool) -> None:
         """Update server connection status indicator."""
+        if self.server_online == online:
+            return  # Skip redundant UI update
         self.server_online = online
         if online:
             self.server_status_dot.configure(text_color=COLORS["accent_green"])
@@ -424,55 +476,101 @@ class SmartGateClient(ctk.CTk):
             self.server_status_text.configure(text="Offline")
 
     def _play_audio_for_state(self, state: str) -> None:
-        """Play audio feedback for state transitions (once per state)."""
+        """Play voice prompt for state transitions (once per state)."""
         if state == self._last_audio_state:
             return
         self._last_audio_state = state
 
-        if state == "granted":
-            play_granted_sound()
-        elif state in ["denied", "unknown", "spoof"]:
-            play_denied_sound()
-        elif state == "liveness":
-            play_sound_async(FREQ_BLINK_PROMPT, 100)
+        # Map states to voice prompt keys
+        _STATE_TO_VOICE = {
+            "granted":       "granted",
+            "denied":        "denied",
+            "unknown":       "unknown",
+            "spoof":         "spoof",
+            "rfid_fail":     "rfid_fail",
+            "rfid_cooldown": "rfid_cooldown",
+            "rfid_auth_fail": "rfid_auth_fail",
+            "rfid":          "rfid",
+            "liveness":      "liveness",
+        }
+        voice_key = _STATE_TO_VOICE.get(state)
+        if voice_key:
+            play_voice(voice_key)
+
+    def _poll_esp32_rfid(self) -> Optional[Tuple[str, str]]:
+        """Poll the ESP32 for a scanned RFID card. Returns (UID, token) tuple or None."""
+        now = time.time()
+        if now - self._rfid_last_poll < (RFID_POLL_INTERVAL_MS / 1000.0):
+            return None
+        self._rfid_last_poll = now
+
+        try:
+            response = self._http_session.get(f"http://{ESP32_IP}:{ESP32_PORT}/rfid", timeout=1)
+            if response.ok:
+                data = response.json()
+                uid = data.get('uid', '')
+                token = data.get('token', '')
+                if uid:
+                    logger.info(f"RFID card detected: {uid} (token: {'yes' if token else 'none'})")
+                    return (uid, token)
+        except requests.ConnectionError:
+            logger.debug(f"ESP32 RFID poll: cannot reach {ESP32_IP}")
+        except requests.Timeout:
+            logger.debug("ESP32 RFID poll: timeout")
+        except Exception as e:
+            logger.warning(f"RFID poll error: {e}")
+        return None
+
+    def _lookup_rfid_card(self, uid: str, token: str = "") -> Optional[str]:
+        """Look up an RFID card UID + token on the server. Returns worker name, 'COOLDOWN', 'AUTH_FAIL', or None."""
+        try:
+            response = self._http_session.get(
+                f"{SERVER_URL}/api/rfid_lookup",
+                params={'uid': uid, 'token': token},
+                timeout=API_TIMEOUT_SECONDS
+            )
+            if response.ok:
+                data = response.json()
+                if data.get('found'):
+                    if data.get('auth_failed'):
+                        logger.warning(f"RFID auth failed for {uid}: {data.get('error', '')}")
+                        return "AUTH_FAIL"
+                    if data.get('cooldown'):
+                        remaining = data.get('remaining_minutes', '?')
+                        logger.warning(f"RFID card {uid} on cooldown ({remaining} min remaining)")
+                        return "COOLDOWN"
+                    return data.get('name')
+        except Exception as e:
+            logger.warning(f"RFID lookup error: {e}")
+        return None
 
     def _set_status(self, status: str, message: str, worker_name: str = "") -> None:
         self.current_status = status
 
-        # Color & Icon Logic
-        if status == "granted":
-            color, icon, bg = COLORS["accent_green"], "✅", "#0d3320"
-        elif status == "warning":
-            color, icon, bg = COLORS["accent_orange"], "⚠️", "#3b2e0f"
-        elif status == "denied":
-            color, icon, bg = COLORS["accent_red"], "⛔", "#3b1515"
-        elif status == "unknown":
-            color, icon, bg = COLORS["accent_red"], "❓", "#3b1520"
-        elif status == "spoof":
-            color, icon, bg = COLORS["accent_red"], "🚫", "#3b1515"
-        elif status == "liveness":
-            color, icon, bg = COLORS["accent_purple"], "👁️", "#2d1f4a"
-        elif status == "scanning":
-            color, icon, bg = COLORS["text_secondary"], "🔍", COLORS["bg_secondary"]
-        else:  # waiting/idle
-            color, icon, bg = COLORS["text_muted"], "⏳", COLORS["bg_secondary"]
-
+        color, icon, bg = _STATUS_VISUALS.get(status, _STATUS_DEFAULT)
         self.status_icon.configure(text=icon)
         self.status_text.configure(text=message, text_color=color)
         self.status_bar.configure(fg_color=bg)
 
         if worker_name:
             self.worker_name_label.configure(text=worker_name, text_color=COLORS["text_primary"])
-        elif status == "scanning":
-            self.worker_name_label.configure(text="Scanning...", text_color=COLORS["text_secondary"])
-        elif status == "unknown":
-            self.worker_name_label.configure(text="Unknown Person", text_color=COLORS["accent_red"])
-        elif status == "spoof":
-            self.worker_name_label.configure(text="Spoof Detected", text_color=COLORS["accent_red"])
-        elif status == "liveness":
-            self.worker_name_label.configure(text="Verifying...", text_color=COLORS["accent_purple"])
         else:
-            self.worker_name_label.configure(text="Waiting...", text_color=COLORS["text_muted"])
+            text, clr = _WORKER_LABELS.get(status, _WORKER_DEFAULT)
+            self.worker_name_label.configure(text=text, text_color=clr)
+
+    def _log_access(self, name: str, status: str, details: str) -> None:
+        """Log an access event to the server asynchronously."""
+        def _send_log():
+            try:
+                self._http_session.post(
+                    f"{SERVER_URL}/api/log",
+                    json={"name": name, "status": status, "details": details},
+                    timeout=API_TIMEOUT_SECONDS
+                )
+            except Exception as e:
+                logger.warning(f"Failed to log access event: {e}")
+
+        self.executor.submit(_send_log)
 
     def _send_esp32_signal(self) -> None:
         """Send '1' to ESP32 over WiFi to open the gate."""
@@ -482,7 +580,7 @@ class SmartGateClient(ctk.CTk):
 
         def _send():
             try:
-                response = requests.post(ESP32_URL, data="1", timeout=3)
+                response = self._http_session.post(ESP32_URL, data="1", timeout=3)
                 if response.ok:
                     logger.info(f"ESP32 gate signal sent successfully to {ESP32_IP}")
                 else:
@@ -494,7 +592,7 @@ class SmartGateClient(ctk.CTk):
             except Exception as e:
                 logger.warning(f"ESP32 signal failed: {e}")
 
-        threading.Thread(target=_send, daemon=True).start()
+        self.executor.submit(_send)
 
     def _adjust_brightness(self, frame: np.ndarray) -> None:
         """Analyze frame brightness and adjust camera exposure if needed."""
@@ -505,20 +603,16 @@ class SmartGateClient(ctk.CTk):
         if self.cap is None:
             return
 
-        # Calculate average brightness
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         avg_brightness = np.mean(gray)
 
-        # Adjust exposure if outside target range
         try:
             if avg_brightness < TARGET_BRIGHTNESS_MIN:
-                # Too dark, increase exposure
                 new_exposure = self.current_exposure + EXPOSURE_STEP
                 self.cap.set(cv2.CAP_PROP_EXPOSURE, new_exposure)
                 self.current_exposure = new_exposure
                 logger.debug(f"Brightness {avg_brightness:.1f} too low, increasing exposure to {new_exposure}")
             elif avg_brightness > TARGET_BRIGHTNESS_MAX:
-                # Too bright, decrease exposure
                 new_exposure = self.current_exposure - EXPOSURE_STEP
                 self.cap.set(cv2.CAP_PROP_EXPOSURE, new_exposure)
                 self.current_exposure = new_exposure
@@ -534,16 +628,14 @@ class SmartGateClient(ctk.CTk):
         try:
             landmarks = face_landmarks[0]
 
-            # Get eye landmarks
             left_eye = np.array(landmarks['left_eye'])
             right_eye = np.array(landmarks['right_eye'])
 
-            # Calculate EAR for both eyes
             left_ear = eye_aspect_ratio(left_eye)
             right_ear = eye_aspect_ratio(right_eye)
             ear = (left_ear + right_ear) / 2.0
 
-            # Calibrate baseline EAR from first few samples (reduced to 5 for speed)
+            # Calibrate baseline EAR from first few samples
             if len(self.ear_samples) < 5:
                 self.ear_samples.append(ear)
                 if len(self.ear_samples) == 5:
@@ -551,20 +643,16 @@ class SmartGateClient(ctk.CTk):
                     logger.info(f"EAR baseline calibrated: {self.baseline_ear:.3f}")
                 return False
 
-            # Keep a running average of recent open-eye EAR values
             self.ear_samples.append(ear)
             if len(self.ear_samples) > 30:
                 self.ear_samples = self.ear_samples[-30:]
-            running_avg = np.mean(self.ear_samples[-15:])  # recent average
+            running_avg = np.mean(self.ear_samples[-15:])
 
-            # Method 1: Adaptive absolute threshold
-            adaptive_thresh = self.baseline_ear * 0.80  # 20% drop from baseline = blink
-            threshold = max(adaptive_thresh, EYE_AR_THRESH)  # Use the MORE generous threshold
+            adaptive_thresh = self.baseline_ear * 0.80
+            threshold = max(adaptive_thresh, EYE_AR_THRESH)
 
-            # Method 2: Delta-based detection (catches fast blinks)
-            ear_drop = ear < (running_avg * EAR_DROP_RATIO)  # 30% drop from running avg
+            ear_drop = ear < (running_avg * EAR_DROP_RATIO)
 
-            # Check for blink with either method
             if ear < threshold or ear_drop:
                 self.blink_counter += 1
                 if ear_drop:
@@ -575,7 +663,7 @@ class SmartGateClient(ctk.CTk):
                 if self.blink_counter >= EYE_AR_CONSEC_FRAMES:
                     self.blink_total += 1
                     logger.info(f"Blink detected! EAR: {ear:.3f}, threshold: {threshold:.3f}, Total: {self.blink_total}")
-                    play_sound_async(FREQ_BLINK_PROMPT, 50)  # Confirmation beep
+                    play_voice("blink_ok")
                 self.blink_counter = 0
 
             return self.blink_total >= REQUIRED_BLINKS
@@ -590,14 +678,10 @@ class SmartGateClient(ctk.CTk):
             return False
 
         try:
-            # Calculate frame difference
             frame_diff = cv2.absdiff(self.prev_gray_frame, gray_frame)
             _, thresh = cv2.threshold(frame_diff, MOTION_THRESHOLD, 255, cv2.THRESH_BINARY)
-
-            # Find contours
             contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-            # Check for significant motion
             for contour in contours:
                 if cv2.contourArea(contour) > MOTION_AREA_THRESHOLD:
                     logger.info("Motion detected - liveness confirmed")
@@ -622,41 +706,31 @@ class SmartGateClient(ctk.CTk):
         self.prev_gray_frame = None
         self.motion_detected = False
 
-    def sync_rules(self) -> None:
+    def _sync_server(self) -> None:
+        """Unified server sync: fetch rules + faces in a single API call."""
         def _fetch() -> None:
             try:
-                r = requests.get(f"{SERVER_URL}/api/sync", timeout=API_TIMEOUT_SECONDS)
-                if r.ok:
-                    self.required_ids = r.json()['required_ppe']
-                    self.after(0, self._update_required_ppe_display)
-                    self.after(0, lambda: self._update_server_status(True))
-            except requests.RequestException as e:
-                logger.warning(f"Failed to sync rules: {e}")
-                self.after(0, lambda: self._update_server_status(False))
-
-        threading.Thread(target=_fetch, daemon=True).start()
-        self.after(RULES_SYNC_INTERVAL_MS, self.sync_rules)
-
-    def sync_faces(self) -> None:
-        def _fetch() -> None:
-            try:
-                r = requests.get(f"{SERVER_URL}/api/sync", timeout=API_TIMEOUT_SECONDS)
+                r = self._http_session.get(f"{SERVER_URL}/api/sync", timeout=API_TIMEOUT_SECONDS)
                 if r.ok:
                     data = r.json()
+                    # Update rules
+                    self.required_ids = data['required_ppe']
+                    self.after(0, self._update_required_ppe_display)
+                    # Update faces
                     self.known_names = [u['name'] for u in data['faces']]
                     self.known_encodings = [np.array(u['encoding']) for u in data['faces']]
                     self.after(0, lambda: self._update_server_status(True))
             except requests.RequestException as e:
-                logger.warning(f"Failed to sync faces: {e}")
+                logger.warning(f"Failed to sync with server: {e}")
                 self.after(0, lambda: self._update_server_status(False))
 
-        threading.Thread(target=_fetch, daemon=True).start()
-        self.after(FACE_SYNC_INTERVAL_MS, self.sync_faces)
+        self.executor.submit(_fetch)
+        self.after(RULES_SYNC_INTERVAL_MS, self._sync_server)
 
     def _get_debounced_video_size(self) -> Tuple[int, int]:
         """Get video size with debouncing to avoid excessive resizing."""
         current_time = time.time()
-        if current_time - self._last_resize_time > 0.1:  # 100ms debounce
+        if current_time - self._last_resize_time > 0.1:
             video_width = self.video_frame.winfo_width()
             video_height = self.video_frame.winfo_height()
             if video_width > 100 and video_height > 100:
@@ -743,10 +817,12 @@ class SmartGateClient(ctk.CTk):
             # STATE: IDLE / SCANNING FACE
             # ==========================================
             if self.gate_state == "IDLE":
-                self._set_status("scanning", "PLEASE SCAN FACE")
-                self.ppe_status_label.configure(text="--", text_color=COLORS["text_muted"])
-                self.liveness_status_label.configure(text="--", text_color=COLORS["text_muted"])
-                self._reset_liveness_state()
+                # Only reset UI labels on state transition
+                if self._prev_gate_state != "IDLE":
+                    self._set_status("scanning", "PLEASE SCAN FACE")
+                    self.ppe_status_label.configure(text="--", text_color=COLORS["text_muted"])
+                    self.liveness_status_label.configure(text="--", text_color=COLORS["text_muted"])
+                    self._reset_liveness_state()
 
                 locs = face_recognition.face_locations(rgb)
                 encs = face_recognition.face_encodings(rgb, locs)
@@ -755,47 +831,52 @@ class SmartGateClient(ctk.CTk):
                                        (t, r, b, l) in locs]
                 self.last_results = []
 
-                if encs:
-                    if self.known_encodings:
-                        for enc in encs:
-                            matches = face_recognition.compare_faces(self.known_encodings, enc)
-                            if True in matches:
-                                self.active_worker = self.known_names[matches.index(True)]
-                                self.pending_encoding = enc
-                                self.gate_state = "LIVENESS_CHECK"
-                                self.state_timer = time.time()
-                                self._play_audio_for_state("liveness")
-                                break
-                        else:
-                            self.gate_state = "UNKNOWN_FACE"
+                if encs and self.known_encodings:
+                    for enc in encs:
+                        # Use vectorized face_distance instead of compare_faces loop
+                        distances = face_recognition.face_distance(self.known_encodings, enc)
+                        best_idx = np.argmin(distances)
+                        if distances[best_idx] <= FACE_DISTANCE_TOLERANCE:
+                            self.active_worker = self.known_names[best_idx]
+                            self.pending_encoding = enc
+                            self.gate_state = "LIVENESS_CHECK"
                             self.state_timer = time.time()
-                            self._play_audio_for_state("unknown")
+                            self._play_audio_for_state("liveness")
+                            break
                     else:
                         self.gate_state = "UNKNOWN_FACE"
                         self.state_timer = time.time()
                         self._play_audio_for_state("unknown")
+                elif encs:
+                    # Known encodings empty
+                    self.gate_state = "UNKNOWN_FACE"
+                    self.state_timer = time.time()
+                    self._play_audio_for_state("unknown")
 
             # ==========================================
             # STATE: SPOOF DETECTED
             # ==========================================
             elif self.gate_state == "SPOOF_DETECTED":
-                self._set_status("spoof", "LIVENESS CHECK FAILED")
+                self._set_status("spoof", "LIVENESS CHECK FAILED - TAP RFID")
                 self.liveness_status_label.configure(text="Failed ✗", text_color=COLORS["accent_red"])
-                self.ppe_status_label.configure(text="Access Denied", text_color=COLORS["accent_red"])
+                self.ppe_status_label.configure(text="Use RFID fallback", text_color=COLORS["accent_orange"])
 
-                # Draw red warning on frame
                 cv2.putText(frame, "SPOOF DETECTED", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 3)
 
                 if time.time() - self.state_timer > SPOOF_DISPLAY_SEC:
-                    self.gate_state = "IDLE"
+                    self.gate_state = "RFID_FALLBACK"
+                    self.state_timer = time.time()
+                    self._rfid_last_poll = 0.0
                     self._reset_liveness_state()
+                    self._play_audio_for_state("rfid")
+                    self._log_access(self.active_worker or "Unknown", "DENIED", "Liveness check failed (spoof)")
 
             # ==========================================
             # STATE: UNKNOWN FACE DETECTED
             # ==========================================
             elif self.gate_state == "UNKNOWN_FACE":
                 self._set_status("unknown", "FACE NOT RECOGNIZED")
-                self.ppe_status_label.configure(text="Access Denied", text_color=COLORS["accent_red"])
+                self.ppe_status_label.configure(text="Use RFID fallback", text_color=COLORS["accent_orange"])
                 self.liveness_status_label.configure(text="--", text_color=COLORS["text_muted"])
 
                 for (t, r, b, l) in self.last_face_locs:
@@ -803,8 +884,74 @@ class SmartGateClient(ctk.CTk):
                     cv2.putText(frame, "UNKNOWN", (l, t - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
 
                 if time.time() - self.state_timer > UNKNOWN_FACE_TIMEOUT_SEC:
-                    self.gate_state = "IDLE"
+                    self.gate_state = "RFID_FALLBACK"
+                    self.state_timer = time.time()
+                    self._rfid_last_poll = 0.0
                     self.last_face_locs = []
+                    self._play_audio_for_state("rfid")
+                    self._log_access("Unknown", "DENIED", "Face not recognized")
+
+            # ==========================================
+            # STATE: RFID FALLBACK (Waiting for card tap)
+            # ==========================================
+            elif self.gate_state == "RFID_FALLBACK":
+                remaining = RFID_TIMEOUT_SEC - (time.time() - self.state_timer)
+                self._set_status("rfid", f"TAP YOUR RFID CARD ({remaining:.0f}s)")
+                self.liveness_status_label.configure(text="RFID Mode", text_color=COLORS["accent_orange"])
+                self.ppe_status_label.configure(text="Waiting for card...", text_color=COLORS["accent_orange"])
+
+                cv2.putText(frame, "TAP RFID CARD", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 165, 255), 3)
+
+                rfid_result = self._poll_esp32_rfid()
+                if rfid_result:
+                    uid, token = rfid_result
+                    worker_name = self._lookup_rfid_card(uid, token)
+                    if worker_name == "AUTH_FAIL":
+                        logger.warning(f"RFID card {uid} failed sector key auth (possible clone)")
+                        self.gate_state = "RFID_NOT_FOUND"
+                        self.state_timer = time.time()
+                        self._last_audio_state = ""  # Reset so voice plays
+                        self._play_audio_for_state("rfid_auth_fail")
+                        self._log_access("Unknown", "DENIED", f"RFID auth failed (clone?): {uid}")
+                    elif worker_name == "COOLDOWN":
+                        logger.warning(f"RFID card {uid} is on cooldown")
+                        self.gate_state = "RFID_NOT_FOUND"
+                        self.state_timer = time.time()
+                        self._last_audio_state = ""  # Reset so voice plays
+                        self._play_audio_for_state("rfid_cooldown")
+                        self._log_access("Unknown", "DENIED", f"RFID card {uid} on cooldown")
+                    elif worker_name:
+                        logger.info(f"RFID verified: {worker_name} (UID: {uid})")
+                        self.active_worker = worker_name
+                        self.gate_state = "PPE_CHECK"
+                        self.liveness_status_label.configure(
+                            text=f"RFID: {uid}", text_color=COLORS["accent_green"]
+                        )
+                        self._log_access(worker_name, "RFID_VERIFIED", f"Card UID: {uid}")
+                    else:
+                        logger.warning(f"RFID card {uid} not registered")
+                        self.gate_state = "RFID_NOT_FOUND"
+                        self.state_timer = time.time()
+                        self._play_audio_for_state("denied")
+                        self._log_access("Unknown", "DENIED", f"Unregistered RFID card: {uid}")
+
+                if remaining <= 0:
+                    self.gate_state = "IDLE"
+                    self._last_audio_state = ""
+
+            # ==========================================
+            # STATE: RFID CARD NOT REGISTERED
+            # ==========================================
+            elif self.gate_state == "RFID_NOT_FOUND":
+                self._set_status("rfid_fail", "CARD NOT REGISTERED")
+                self.liveness_status_label.configure(text="--", text_color=COLORS["text_muted"])
+                self.ppe_status_label.configure(text="Access Denied", text_color=COLORS["accent_red"])
+
+                cv2.putText(frame, "CARD NOT REGISTERED", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+
+                if time.time() - self.state_timer > RFID_CARD_NOT_FOUND_DISPLAY_SEC:
+                    self.gate_state = "IDLE"
+                    self._last_audio_state = ""
 
             # ==========================================
             # STATE: CHECKING PPE (Worker Verified)
@@ -839,6 +986,7 @@ class SmartGateClient(ctk.CTk):
                     self.state_timer = time.time()
                     self._play_audio_for_state("granted")
                     self._send_esp32_signal()
+                    self._log_access(self.active_worker or "Unknown", "GRANTED", "Face + PPE verified")
 
             # ==========================================
             # STATE: ACCESS GRANTED (Timer)
@@ -854,6 +1002,9 @@ class SmartGateClient(ctk.CTk):
                     self._last_audio_state = ""
                     self._esp32_signal_sent = False
 
+        # Track state transitions for IDLE optimization
+        self._prev_gate_state = self.gate_state
+
         # --- DRAWING ---
         for cls, (x1, y1, x2, y2) in self.last_results:
             label = PPE_NAMES.get(cls, "")
@@ -867,12 +1018,13 @@ class SmartGateClient(ctk.CTk):
                 cv2.rectangle(frame, (l, t), (r, b), (255, 255, 255), 2)
         elif self.gate_state == "LIVENESS_CHECK":
             for (t, r, b, l) in self.last_face_locs:
-                cv2.rectangle(frame, (l, t), (r, b), (139, 92, 246), 2)  # Purple for liveness
+                cv2.rectangle(frame, (l, t), (r, b), (139, 92, 246), 2)
                 cv2.putText(frame, "BLINK NOW", (l, t - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (139, 92, 246), 2)
 
-        # Display Image (fixed size to prevent auto-resizing)
+        # Display Image using debounced video size
+        display_size = self._get_debounced_video_size()
         img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        ctk_img = ctk.CTkImage(img, size=(640, 480))
+        ctk_img = ctk.CTkImage(img, size=display_size)
         self.video_frame.configure(image=ctk_img, text="")
         self.video_frame.image = ctk_img
 
@@ -894,6 +1046,11 @@ class SmartGateClient(ctk.CTk):
             logger.info("Thread pool shut down")
         except Exception as e:
             logger.error(f"Error shutting down thread pool: {e}")
+
+        try:
+            self._http_session.close()
+        except Exception:
+            pass
 
         super().destroy()
 
